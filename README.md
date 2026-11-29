@@ -1111,9 +1111,8 @@ Layout:
 
 No runtime dependencies: the extension talks to TypeSafe with plain `fetch`. It
 imports `typebox` (tool schema) and `@earendil-works/pi-coding-agent` (config
-directory path), and loads `@earendil-works/pi-tui` **lazily**, only when the host
-implements `registerEntryRenderer`. `@earendil-works/pi-tui` is declared as an
-**optional** peer dependency, so hosts that don't ship it still install and run.
+directory path) from the host. The optional transcript renderer returns text
+rows and does not import a TUI package.
 
 ## Contributing
 
@@ -1131,7 +1130,7 @@ of failing installation:
 
 | Capability | If the host lacks it |
 | --- | --- |
-| `registerEntryRenderer` or `@earendil-works/pi-tui` | No transcript card; decisions still show in the status bar and notifications |
+| `registerEntryRenderer` | No transcript card; decisions still show in the status bar and notifications |
 | `appendEntry` | Decisions are not persisted as session entries |
 | `ctx.ui.notify` / `ctx.ui.setStatus` | Silently skipped |
 | `ctx.ui.select` | `confirm` mode falls back to auto-switching |

@@ -150,6 +150,23 @@ afterEach(async () => {
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 describe("pi extension", () => {
+  test("decision rows fit the viewport and retain the visible block reason", async () => {
+    let renderer!: Parameters<ExtensionAPI["registerEntryRenderer"]>[1];
+    await extension({
+      on() { },
+      registerEntryRenderer: (_type: string, render: typeof renderer) => { renderer = render; },
+    } as unknown as ExtensionAPI);
+    const card = renderer(
+      { data: { skipReason: "no route available", reason: "\x1b[2Jno eligible route — choose another model", blocked: true } } as Parameters<typeof renderer>[0],
+      { expanded: false },
+      { fg: (_color: string, text: string) => text } as Parameters<typeof renderer>[2],
+    )!;
+    const rows = card.render(20);
+    expect(rows.join("")).toContain("no eligible route — choose another model");
+    expect(rows).toContain("prompt not sent");
+    expect(rows.every((row) => row.length <= 20 && !row.includes("\x1b"))).toBe(true);
+  });
+
   test("a routing context caps the tier, names itself and says why", async () => {
     writeProjectConfig({
       apiKey: "test-key",
