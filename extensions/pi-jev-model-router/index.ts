@@ -14,6 +14,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { Type } from "typebox";
 import { apiKeyFor, configPaths, hasApiKey, loadConfig, TIERS, type JevRouterConfig, type RouteTarget } from "./config";
 import { loadScores, suggestRoutes } from "./ranking";
@@ -730,53 +731,62 @@ export default async function jevRouterExtension(pi: ExtensionAPI): Promise<void
   const hasCommands = typeof pi.registerCommand === "function";
   const hasTools = typeof pi.registerTool === "function";
 
-  // Optional: durable, TUI-only record of each routing decision (never sent to the LLM).
-  // `registerEntryRenderer` and the pi-tui components are not available in every pi
-  // build or fork, so feature-detect them and never let rendering break extension load.
-  if (typeof pi.registerEntryRenderer === "function") {
-    try {
-      const { Box, Text } = await import("@earendil-works/pi-tui");
-      pi.registerEntryRenderer<DecisionEntry>("jev-router-decision", (entry, { expanded }, theme) => {
-        const data = entry.data;
-        const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
-        if (!data) {
-          box.addChild(new Text(theme.fg("dim", "jev-router: no decision data"), 0, 0));
-          return box;
-        }
-        const glyph = actionGlyph(data.action);
-        const label = data.skipReason ? `${theme.fg("accent", "jev-router ·")} ${theme.bold("not routed")}` : `${theme.fg("accent", `jev-router ${glyph} ${data.tier}`)}  ${theme.bold(data.model)}`;
-        box.addChild(new Text(label, 0, 0));
-        if (data.skipReason) {
-          box.addChild(new Text(theme.fg("dim", `${data.reason}`), 0, 0));
-          box.addChild(new Text(theme.fg("dim", data.blocked ? "prompt not sent" : `using ${data.model}`), 0, 0));
-          return box;
-        }
-        box.addChild(new Text(theme.fg("dim", data.reason), 0, 0));
-        if (data.notes.length > 0) {
-          box.addChild(new Text(theme.fg("dim", data.notes.map((note) => `· ${note}`).join("\n")), 0, 0));
-        }
+  // Pi and downstream hosts can consume rendered rows without loading a TUI package.
+  pi.registerEntryRenderer?.<DecisionEntry>("jev-router-decision", (entry, { expanded }, theme) => {
+    const data = entry.data;
+    const rows: string[] = [];
+    let title = "jev-router: no decision data";
+    if (data) {
+      title = data.skipReason
+        ? "jev-router · not routed"
+        : `jev-router ${actionGlyph(data.action)} ${data.tier}  ${data.model}`;
+      rows.push(data.reason);
+      if (data.skipReason) {
+        rows.push(data.blocked ? "prompt not sent" : `using ${data.model}`);
+      } else {
+        for (const note of data.notes) rows.push(`· ${note}`);
         if (expanded) {
-          box.addChild(
-            new Text(
-              theme.fg(
-                "dim",
-                `kind ${data.kind} (conf ${data.kindConfidence.toFixed(2)}) · ` +
-                  `complexity ${data.complexity.toFixed(2)}/3 · capability ${data.capability.toFixed(2)}/3 · ` +
-                  `deep reasoning ${(data.deepReasoning * 100).toFixed(0)}% · demand ${data.demand.toFixed(2)}` +
-                  (data.pressure > 0 ? ` · budget ${(data.pressure * 100).toFixed(0)}% of cap` : ""),
-              ),
-              0,
-              0,
-            ),
+          rows.push(
+            `kind ${data.kind} (conf ${data.kindConfidence.toFixed(2)}) · ` +
+            `complexity ${data.complexity.toFixed(2)}/3 · capability ${data.capability.toFixed(2)}/3 · ` +
+            `deep reasoning ${(data.deepReasoning * 100).toFixed(0)}% · demand ${data.demand.toFixed(2)}` +
+            (data.pressure > 0 ? ` · budget ${(data.pressure * 100).toFixed(0)}% of cap` : ""),
           );
         }
-        return box;
-      });
-    } catch {
-      // TUI rendering unavailable in this build: decisions are still reported
-      // through the status bar and notify, and persist as session entries.
+      }
     }
-  }
+    return {
+      render(width) {
+        if (width < 1) return [];
+        const lines: string[] = [];
+        const append = (text: string, color: "accent" | "dim") => {
+          for (const line of stripVTControlCharacters(text).split("\n")) {
+            let start = 0;
+            let end = 0;
+            let cells = 0;
+            const clean = line.replace(/\p{Control}/gu, " ");
+            // shortcut: non-ASCII code points reserve two cells; use an exact width API if hosts share one.
+            for (const char of clean) {
+              const size = char < "\x7f" ? 1 : 2;
+              if (cells + size > width) {
+                if (end > start) lines.push(theme.fg(color, clean.slice(start, end)));
+                start = end;
+                cells = 0;
+              }
+              end += char.length;
+              if (size > width) start = end;
+              else cells += size;
+            }
+            if (end > start || !clean) lines.push(theme.fg(color, clean.slice(start, end)));
+          }
+        };
+        append(title, "accent");
+        for (const row of rows) append(row, "dim");
+        return lines;
+      },
+      invalidate() { },
+    };
+  });
 
   pi.on("session_start", async (_event, ctx) => {
     runtime.config = loadConfig(ctx.cwd);
